@@ -23,6 +23,12 @@ const TOKEN_STORAGE_KEY = "dwp_oauth_token";
 const EXPIRY_SKEW_MS = 60_000;
 /** expires_in が得られないときのフォールバック有効期間（秒）。 */
 const DEFAULT_EXPIRES_IN = 3600;
+const AUTH_FLOW_ALREADY_OPEN =
+  "Google のサインイン画面がすでに開いています。サインインを完了するか画面を閉じてから、もう一度お試しください。";
+
+let silentFlight: Promise<string> | undefined;
+// 非対話フローの終了を待っている対話要求も、この Promise を共有する。
+let interactiveFlight: Promise<string> | undefined;
 
 interface StoredToken {
   accessToken: string;
@@ -52,27 +58,34 @@ function isValid(token: StoredToken | null): token is StoredToken {
 }
 
 /** implicit flow の認可 URL を組み立てる。 */
-function buildAuthUrl(interactive: boolean): string {
+function buildAuthUrl(interactive: boolean, state: string): string {
   const params = new URLSearchParams({
     client_id: OAUTH_CLIENT_ID,
     response_type: "token",
     redirect_uri: chrome.identity.getRedirectURL(),
     scope: OAUTH_SCOPES.join(" "),
+    state,
   });
   // 非対話時は UI を出さずに（既存セッションがあれば）サイレント取得する。
   if (!interactive) params.set("prompt", "none");
   return `${AUTH_ENDPOINT}?${params.toString()}`;
 }
 
+/** Chrome が別の認証フローの進行中に返すエラーかを判定する。 */
+export function isAuthFlowAlreadyOpen(message: string | undefined): boolean {
+  return message?.includes("Only one web auth flow is allowed at a time") ?? false;
+}
+
 /** launchWebAuthFlow を Promise でラップし、リダイレクト URL を返す。 */
-function launchFlow(interactive: boolean): Promise<string> {
+function launchFlow(interactive: boolean, state: string): Promise<string> {
   return new Promise<string>((resolvePromise, reject) => {
     chrome.identity.launchWebAuthFlow(
-      { url: buildAuthUrl(interactive), interactive },
+      { url: buildAuthUrl(interactive, state), interactive },
       (responseUrl) => {
         const err = chrome.runtime.lastError;
         if (err || !responseUrl) {
-          reject(new Error(err?.message ?? "auth flow failed"));
+          const message = err?.message;
+          reject(new Error(isAuthFlowAlreadyOpen(message) ? AUTH_FLOW_ALREADY_OPEN : message ?? "auth flow failed"));
           return;
         }
         resolvePromise(responseUrl);
@@ -82,16 +95,22 @@ function launchFlow(interactive: boolean): Promise<string> {
 }
 
 /** リダイレクト URL のフラグメント（またはクエリ）からトークン/エラーを取り出す。 */
-function parseRedirect(responseUrl: string): StoredToken {
+function parseRedirect(responseUrl: string, expectedState: string): StoredToken {
   const url = new URL(responseUrl);
   // implicit flow はフラグメント（#）に access_token / expires_in を載せる。
   const frag = new URLSearchParams(url.hash.replace(/^#/, ""));
+
   // エラーはフラグメント／クエリどちらにも来うる。error_description があれば原因を添える。
+  // エラー応答はトークンを含まないため、state の照合より先に判定して本来の原因を伝える。
   const error = frag.get("error") ?? url.searchParams.get("error");
   if (error) {
     const desc = frag.get("error_description") ?? url.searchParams.get("error_description");
     throw new Error(`oauth error: ${error}${desc ? `: ${desc}` : ""}`);
   }
+
+  // トークンを受け取る前に state を照合する（不一致・欠落なら保存しない）。
+  const state = frag.get("state") ?? url.searchParams.get("state");
+  if (state !== expectedState) throw new Error("oauth state mismatch");
 
   const accessToken = frag.get("access_token");
   if (!accessToken) throw new Error("no access_token in response");
@@ -101,19 +120,42 @@ function parseRedirect(responseUrl: string): StoredToken {
   return { accessToken, expiresAt: Date.now() + ttl * 1000 };
 }
 
+async function retrieveToken(interactive: boolean): Promise<string> {
+  // 非対話フローを待ってから対話に切り替える場合も、起動直前にキャッシュを確認する。
+  const cached = await readStoredToken();
+  if (isValid(cached)) return cached.accessToken;
+
+  const randomBytes = crypto.getRandomValues(new Uint8Array(16));
+  const state = Array.from(randomBytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const token = parseRedirect(await launchFlow(interactive, state), state);
+  await writeStoredToken(token);
+  return token.accessToken;
+}
+
 /**
  * OAuth アクセストークンを取得する。
  * 有効なキャッシュがあれば再利用し、無ければ launchWebAuthFlow で取得・キャッシュする。
  * 「Web プレビュー」起点で初回のみ同意を出すため、background からは `ensureToken()` を使う。
  * @param interactive 未認証時に同意/アカウント選択フローを表示するか（既定: false）
  */
-export async function getToken(interactive = false): Promise<string> {
-  const cached = await readStoredToken();
-  if (isValid(cached)) return cached.accessToken;
+export function getToken(interactive = false): Promise<string> {
+  if (!interactive && silentFlight) return silentFlight;
+  if (interactiveFlight) return interactiveFlight;
 
-  const token = parseRedirect(await launchFlow(interactive));
-  await writeStoredToken(token);
-  return token.accessToken;
+  if (interactive) {
+    const attempt = silentFlight
+      ? silentFlight.catch(() => retrieveToken(true))
+      : retrieveToken(true);
+    interactiveFlight = attempt.finally(() => {
+      interactiveFlight = undefined;
+    });
+    return interactiveFlight;
+  }
+
+  silentFlight = retrieveToken(false).finally(() => {
+    silentFlight = undefined;
+  });
+  return silentFlight;
 }
 
 /**

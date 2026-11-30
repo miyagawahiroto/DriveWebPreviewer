@@ -19,6 +19,8 @@ Mermaid は描画に **DOM（`document` / SVG 生成）が必要**で、Service 
 
 - **インラインスクリプトは不可**。Mermaid 実行コードは外部ファイルとして同一オリジンから読み込む
 - 配信パスは **`assets/mermaid-runtime.js`**（`preview/` 配下を避ける）。`preview/` は SW の fetch インターセプト対象のため、ここに置くとセッション URL と誤認される。`assets/` 直下なら通常の同梱リソースとしてそのまま配信される
+- SW は MV3 の既定 CSP に加えて、Markdown の応答に `Content-Security-Policy` を設定する。Mermaid を含むページでは `script-src` に `chrome.runtime.getURL("assets/")` のみを許可し、通常の Markdown では `script-src 'none'` を指定する。いずれも `object-src 'none'; base-uri 'self'` を付ける
+- Markdown 内の生 HTML から `preview/` 配下の JavaScript を読み込む要求は SW で `403` になる
 - 同一オリジンのページが自分自身のリソースを読むため **`web_accessible_resources` への登録は不要**
 - Mermaid は図種別を動的 import で遅延ロードするため、ビルドは **コード分割（esbuild `splitting`）**して `assets/` にチャンクを出力する。チャンクも同一オリジン読み込みのため WAR 不要
 
@@ -26,14 +28,14 @@ Mermaid は描画に **DOM（`document` / SVG 生成）が必要**で、Service 
 
 Mermaid バンドルは大きい。**Markdown 内に Mermaid ブロックが 1 つ以上ある場合のみ** `<script>` を注入する。Mermaid を含まない通常の Markdown には注入せず、従来どおり軽量に表示する。
 
-判定は **変換後 HTML に mermaid プレースホルダ（`<pre class="mermaid">`）が実際に出力されたか**で行う（`inner.includes('class="mermaid"')`）。注入要否の判定と実際の `<pre>` 出力をレンダラの同一経路に揃えることで、別ロジック（ソースの正規表現等）による取りこぼし・無駄な注入を避ける。`renderMarkdown` は `await` を挟むため、モジュールレベルの可変フラグは同時呼び出しで競合しうる。変換後文字列で判定すればローカル変数のみで完結し、共有可変状態を持たない。
+判定は Mermaid コードブロックを `<pre class="mermaid">` に変換するレンダラで行う。変換ごとのフラグを使うため、Markdown 内の生 HTML の `class="mermaid"` だけではランタイムを読み込まず、同時に変換するページにも影響しない。
 
 ## 5. レンダリングフロー
 
-1. `renderMarkdown(md, title, { mermaidRuntimeUrl })` を呼ぶ
+1. SW が `renderMarkdownPage(md, title, { mermaidRuntimeUrl })` を呼ぶ
 2. `marked` のレンダラで ` ```mermaid ` を `<pre class="mermaid">`（中身はエスケープした図ソース）に変換し、Mermaid 使用フラグを立てる
 3. フラグが立っていて `mermaidRuntimeUrl` がある場合のみ、HTML 末尾に `<script type="module" src="<mermaidRuntimeUrl>">` を追加
-4. `mermaidRuntimeUrl` は SW 側で `chrome.runtime.getURL("assets/mermaid-runtime.js")` を解決して渡す
+4. SW は `chrome.runtime.getURL("assets/mermaid-runtime.js")` を渡し、変換結果のランタイム有無に応じて応答 CSP を選ぶ
 5. プレビュータブで `mermaid-runtime.js` が `DOMContentLoaded` 後に `mermaid.run()` を呼び、`.mermaid` 要素を SVG に置換する
 
 ## 6. エラーハンドリング

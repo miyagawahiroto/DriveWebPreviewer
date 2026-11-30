@@ -39,11 +39,5 @@
   },
   "content_security_policy": {
     "sandbox": "sandbox allow-scripts allow-modals; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none';"
-  },
-  "web_accessible_resources": [
-    {
-      "resources": ["preview/*"],
-      "matches": ["https://drive.google.com/*"]
-    }
-  ]
+  }
 }

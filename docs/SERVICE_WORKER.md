@@ -34,32 +34,43 @@ onMessage(start_preview { fileId, parentId, fileName })
 
 ```
 self.addEventListener("fetch", (event) => {
-  const url = new URL(event.request.url);
-  if (!isPreviewUrl(url)) return;          // preview/ 以外は素通し
-  event.respondWith(handlePreviewRequest(url));
+  if (!isPreviewUrl(event.request.url)) return; // preview/ 以外は素通し
+  event.respondWith(handlePreviewRequest(event.request));
 });
 ```
 
 `handlePreviewRequest(request)` の流れ：
 
-1. `parsePreviewUrl(url)` → `{ sessionId, relativePath }`
-2. `session = await session-state.load(sessionId)`。無ければ 404
-3. `relativePath` を正規化（末尾 `/` は `index.html`、クエリ・ハッシュ除去）
-4. `Range` ヘッダがなければ `cache.match(sessionId, relativePath)`。ヒットなら返却
-5. **配信元の切り替え**（`session.source`）:
-   - `demo`: `lib/demo-content.ts` のバンドル資産から取得（`DEMO.md`）
-   - `drive`: 6 以降へ
-6. miss: `resolved = await resolvePathCached(session, relativePath)`（パス解決のメモ化＋in-flight 重複排除。`PERFORMANCE.md`）
+1. `request.destination` が `script`、`worker`、`sharedworker`、`serviceworker`、`audioworklet`、`paintworklet`、`sharedstorageworklet` のいずれかなら、セッション・キャッシュ・配信元を参照する前に `403` のプレーンテキストを返す。
+2. `parsePreviewUrl(url)` で `sessionId` と `relativePath` を取り出す。`relativePath` が空なら `index.html` を使う。
+3. `session = await session-state.load(sessionId)`。無ければ `404`。
+4. `Range` ヘッダがなければ `cache.match(sessionId, relativePath)` を呼ぶ。現行のセキュリティ見出しが付いたキャッシュだけを返す。
+5. **配信元の切り替え**（`session.source`）
+   - `demo` は `lib/demo-content.ts` のバンドル資産から取得する。HTML ナビゲーションでは `wrapHtmlForPreview` に渡す（`DEMO.md`）。
+   - `drive` は以下の手順で処理する。
+6. `resolved = await resolvePathCached(session, relativePath)`（パス解決のメモ化＋in-flight 重複排除。`PERFORMANCE.md`）
    - 見つからなければ 404
 7. `driveRes = await drive-api.getMediaRaw(fileId, rangeHeader?)`
    - 認証エラーは 401、権限エラーは 403、その他は 502
 8. `contentType = content-type.resolve(relativePath, mimeType)`
 9. **応答の組み立て（メモリ方針は `PERFORMANCE.md`）**:
    - **Markdown（`.md` / `.markdown`）** → テキスト取得 → `lib/markdown.ts` で HTML 変換 → `text/html` で返す（キャッシュする）
+   - 全文の HTML ナビゲーション要求でサイズ上限以下なら `wrapHtmlForPreview` に渡す（キャッシュする）。自己完結または相対参照をすべてインライン化できればサンドボックスのホストページを返し、未解決なら見た目だけを表示する HTML を返す。
    - `Range` あり → `206` を `Content-Range` 付きでストリーミング透過（非キャッシュ）
    - `Content-Length` が `LARGE_FILE_THRESHOLD` 超 → `body` をストリーミング透過（非キャッシュ）
    - それ以外（小ファイル）→ `arrayBuffer()` 化して `Response` を作り、`cache.put` してから返す
-10. いずれも（Markdown を除き）`Accept-Ranges: bytes` を付与する
+10. Drive ファイルを直接配信する応答には `Accept-Ranges: bytes` を付ける。
+
+### セキュリティ見出し
+
+`lib/preview-security.ts` で共通の応答見出しを組み立てる。エラー・Range・ストリーミング・キャッシュ対象を含むすべてのプレビュー応答に `X-Content-Type-Options: nosniff` を付け、JavaScript の MIME タイプは `text/plain; charset=utf-8` に置き換える。
+
+| 応答 | 追加する CSP |
+|------|-------------|
+| Drive・デモファイルの直接配信（HTML、SVG、XML、その他の形式すべて） | `script-src 'none'; object-src 'none'; base-uri 'self'` |
+| サンドボックスのホスト | `script-src <preview-host.js の絶対 URL>; object-src 'none'; base-uri 'none'` |
+| Markdown | 通常は直接配信と同じ CSP。Mermaid ランタイムを読み込む場合のみ、`script-src` で拡張機能の `assets/` ディレクトリを許可する |
+| エラーページ | `default-src 'none'; style-src 'unsafe-inline'` |
 
 ### エントリの決定（特定ファイル単体プレビュー）
 
@@ -77,17 +88,19 @@ self.addEventListener("fetch", (event) => {
 
 | 状況 | ステータス | ボディ |
 |------|-----------|--------|
+| スクリプト・worker・worklet 系の要求 | 403 | プレーンテキスト |
+| 不正なプレビュー URL | 404 | 簡易 HTML |
 | セッション喪失 | 404 | 簡易 HTML（再実行を促す） |
 | ファイル未発見 | 404 | 簡易 HTML |
 | 認証切れ | 401 | 簡易 HTML（再認証導線） |
 | 権限なし | 403 | 簡易 HTML |
 | Drive API 失敗 | 502 | 簡易 HTML |
 
-いずれも `respondWith` が必ず `Response` を返し、タブが無限ローディングにならないようにする。
+エラーページでは `message` と `detail` を HTML エスケープする。`respondWith` に `Response` を返し、タブが無限ローディングにならないようにする。
 
 ## 5. preview タブの初期 HTML
 
-`preview/loading.html` は静的に同梱するが、実際のエントリ HTML 取得は fetch インターセプトで行うため、ブラウザが `preview/<sessionId>/index.html` をリクエストした時点で SW が中身を返す。`web_accessible_resources` に `preview/*` を登録する。
+`preview/loading.html` は静的に同梱する。実際のエントリは、ブラウザが `preview/<sessionId>/index.html` をリクエストした時点で SW が返す。プレビュータブは background が `chrome.tabs.create` で開く。`web_accessible_resources` は登録せず、Drive のページからプレビュー URL を埋め込めないようにする。
 
 ## 6. 関連
 

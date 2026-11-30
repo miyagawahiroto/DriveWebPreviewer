@@ -6,6 +6,7 @@
 import type { StartPreviewMessage, StartPreviewResponse } from "../types/message.js";
 
 const BUTTON_ID = "dwp-preview-button";
+const BUTTON_LABEL = "Web プレビュー";
 
 /** 現在の URL から fileId を推定する（/file/d/<id>/ 形式）。 */
 function fileIdFromUrl(): string | null {
@@ -83,7 +84,9 @@ function collectTarget(): { fileId: string; parentId: string; fileName: string }
   return null;
 }
 
-function startPreview(): void {
+async function startPreview(): Promise<void> {
+  const button = document.getElementById(BUTTON_ID);
+  if (!(button instanceof HTMLButtonElement) || button.disabled) return;
   // 拡張をリロード／更新すると、開いたままのタブに残った古いコンテンツスクリプトは
   // 拡張コンテキストを失い chrome.runtime が undefined になる。再読込を促して終了する。
   if (!chrome.runtime?.id) {
@@ -105,11 +108,20 @@ function startPreview(): void {
     parentId: target.parentId,
     fileName: target.fileName,
   };
-  chrome.runtime.sendMessage(message, (res: StartPreviewResponse | undefined) => {
-    if (chrome.runtime.lastError || !res?.ok) {
-      alert(`プレビューの開始に失敗しました: ${res?.error ?? chrome.runtime.lastError?.message ?? "不明なエラー"}`);
-    }
-  });
+  button.disabled = true;
+  button.textContent = "準備中…";
+  let error: string;
+  try {
+    const res: StartPreviewResponse | undefined = await chrome.runtime.sendMessage(message);
+    if (res?.ok) return;
+    error = res?.error ?? "不明なエラー";
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err);
+  } finally {
+    button.disabled = false;
+    button.textContent = BUTTON_LABEL;
+  }
+  alert(`プレビューの開始に失敗しました: ${error}`);
 }
 
 /** 画面右下にプレビュー起動ボタンを注入する（最小実装）。 */
@@ -117,7 +129,7 @@ function injectButton(): void {
   if (document.getElementById(BUTTON_ID)) return;
   const btn = document.createElement("button");
   btn.id = BUTTON_ID;
-  btn.textContent = "Web プレビュー";
+  btn.textContent = BUTTON_LABEL;
   Object.assign(btn.style, {
     position: "fixed",
     right: "16px",
@@ -132,7 +144,7 @@ function injectButton(): void {
     cursor: "pointer",
     boxShadow: "0 2px 8px rgba(0,0,0,0.25)",
   } satisfies Partial<CSSStyleDeclaration>);
-  btn.addEventListener("click", startPreview);
+  btn.addEventListener("click", () => void startPreview());
   document.body.appendChild(btn);
 }
 

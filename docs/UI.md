@@ -10,6 +10,7 @@
 
 - Drive のファイル一覧 / プレビュー画面に「Web プレビュー」ボタンを注入する
 - ユーザーが対象 HTML を選択した状態でボタンを押すと、`fileId` / `parentId`（親フォルダ ID）/ `fileName` を取得し、`start_preview` メッセージを background へ送る
+- `start_preview` の送信から応答まで、ボタンを無効にして「準備中…」と表示する。進行中の再実行は無視し、成功・失敗・通信エラーのいずれでもボタンを元に戻す。
 
 ### プレビュー対象の取得（優先順位）
 
@@ -29,7 +30,8 @@ content-script は次の優先順位で対象を決める：
 
 責務:
 
-- 認証状態の表示（`auth.isSignedIn()`）と、未認証時のサインインボタン（`getToken(true)`）
+- background に `get_auth_state` を送り、応答の `signedIn` で認証状態を表示する。
+- サインインボタンは `sign_in` を送り、対話的な認証を background に依頼する。応答までボタンを無効にし、応答に `error` があれば状態欄に表示する。認証画面によって popup が閉じても、認証フローは background で継続する。
 - 現在 Drive ファイルページを開いていれば、そこからのプレビュー起動導線
 - 設定ページへのリンク
 
@@ -46,9 +48,9 @@ content-script は次の優先順位で対象を決める：
 | 種別（`snake_case`） | 方向 | ペイロード |
 |---------------------|------|-----------|
 | `start_preview` | content/popup → background | `{ fileId, parentId, fileName }` |
-| `auth_required` | background → popup | `{ }` |
-| `get_auth_state` | popup → background | `{ }` |
-| `auth_state` | background → popup | `{ signedIn: boolean }` |
+| `get_auth_state` | popup → background | `{ type: "get_auth_state" }` |
+| `sign_in` | popup → background | `{ type: "sign_in" }` |
+| `get_auth_state` / `sign_in` の応答 | background → popup | `{ signedIn: boolean, error?: string }` |
 
 ## 5. 関連
 

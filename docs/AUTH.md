@@ -53,6 +53,10 @@ OAuth クライアント ID を作成する（旧来の「Chrome 拡張機能」
 - マニフェストの `oauth2` フィールドは `getAuthToken` 専用のため**不要**（削除する）。
 - 詳細な作成手順は `SETUP_OAUTH.md` を参照。
 
+### `state` の検証
+
+認証フローを開始するたびに `crypto.getRandomValues` で 16 バイトの乱数を生成し、16 進数にして認可 URL の `state` に設定する。リダイレクトのフラグメントまたはクエリから返された `state` を照合し、一致しないか欠落していれば `oauth state mismatch` で取得を拒否する。検証に成功した応答のトークンだけを保存する。`state` の値はログに出力しない。
+
 ## 4. トークンの保持
 
 `getAuthToken` は内部でトークンをキャッシュしていたが、`launchWebAuthFlow` は都度フローを開くため、
@@ -73,10 +77,18 @@ getToken(interactive = false): Promise<string>
 - 無ければ `launchWebAuthFlow` を実行してアクセストークンを取得し、キャッシュして返す
 - `interactive: false` のときは認可 URL に `prompt=none` を付け、UI を出さずに（既存セッションがあれば）サイレント取得する。取得できなければ reject
 - `interactive: true` のときは必要に応じてアカウント選択・同意画面を表示する
+- 同じ JavaScript コンテキストで実行する認証フローは常に最大 1 本とし、同時に来た非対話の取得要求は進行中の取得結果（トークンまたはエラー）を共有する。
+- 非対話フロー中に対話の取得要求が来たら、その終了を待つ。成功時は同じトークンを返す。失敗時は対話フローを 1 本だけ開始し、同時に来た対話の取得要求で結果を共有する。
+- フローを開始する直前に `chrome.storage.session` のキャッシュを再確認し、有効なトークンがあれば返す。失敗時も進行中の状態を解除し、次の要求で再取得できるようにする。
+- `chrome.runtime.lastError.message` に `Only one web auth flow is allowed at a time` が含まれる場合は、「Google のサインイン画面がすでに開いています。サインインを完了するか画面を閉じてから、もう一度お試しください。」という `Error` で reject する。
 
-> **対話的取得の起動場所**: `interactive: true` は、popup の「サインイン」ボタンと、
-> background の `start_preview`（`ensureToken()` 経由で初回のみ同意）から呼ぶ。「Web プレビュー」
-> 押下→（初回のみ同意）→表示、という 1 クリック動線のため、background でも初回の同意を出す。
+対話的取得は background で起動する。popup の「サインイン」ボタンは `sign_in` メッセージで `getToken(true)` を依頼する。background は `start_preview` でも `ensureToken()` 経由で必要に応じて同意画面を表示し、1 回のボタン操作でプレビューを開始できるようにする。
+
+```
+ensureToken(): Promise<string>
+```
+
+- `getToken(false)` を試し、失敗した場合は `getToken(true)` に進む。どちらも上記の同時実行制御を通る。
 
 ```
 invalidate(token): Promise<void>
@@ -97,7 +109,7 @@ signOut(): Promise<void>
 isSignedIn(): Promise<boolean>
 ```
 
-- `getToken(false)` が成功するかで判定（popup の状態表示用）。UI は出さない
+- background が `get_auth_state` への応答に使用する。`getToken(false)` が成功するかで判定し、UI は出さない。
 
 ## 6. トークン取り扱いの禁止事項
 
