@@ -25,7 +25,7 @@ resolve(relativePath, driveMimeType?): string
 |--------|-------------|
 | `html` / `htm` | `text/html; charset=utf-8` |
 | `css` | `text/css; charset=utf-8` |
-| `js` / `mjs` | `text/javascript; charset=utf-8` |
+| `js` / `mjs` | `text/javascript; charset=utf-8`（`resolve` の結果。プレビュー応答では `text/plain; charset=utf-8` に置き換える。4 節） |
 | `json` | `application/json; charset=utf-8` |
 | `xml` | `application/xml; charset=utf-8` |
 | `txt` | `text/plain; charset=utf-8` |
@@ -52,11 +52,13 @@ resolve(relativePath, driveMimeType?): string
 
 `.md` / `.markdown` は**そのまま配信せず、Service Worker でサーバー側 HTML に変換**して `text/html; charset=utf-8` で返す（`lib/markdown.ts`、`marked` を使用）。ブラウザは Markdown をレンダリングできないため、変換が必要。詳細は `SERVICE_WORKER.md`。
 
-Markdown 内の ` ```mermaid ` ブロックは、SW では `<pre class="mermaid">` のプレースホルダに変換し、プレビュータブ内のクライアントスクリプト（`assets/mermaid-runtime.js`）が図として描画する。詳細は `MERMAID.md`。
+Markdown 内の ` ```mermaid ` ブロックは、SW では `<pre class="mermaid">` のプレースホルダに変換し、プレビュータブ内のクライアントスクリプト（`assets/mermaid/mermaid-runtime.js`）が図として描画する。詳細は `MERMAID.md`。
 
 ## 4. 注意
 
-- JS は `text/javascript`（MIME チェックに引っかからないよう `application/javascript` ではなくこちらを基本にする）
+- `resolve` は JS を `text/javascript; charset=utf-8` と解決する。ただし Drive 由来の JS を拡張のオリジン（`chrome-extension://`）で実行させないため、プレビュー応答（直接配信・Range・ストリーミング・キャッシュ）では、解決した型が JavaScript の MIME タイプ（`application/javascript` などの旧来の型を含む）なら `text/plain; charset=utf-8` に置き換える（`lib/preview-security.ts` の `normalizePreviewContentType`）。JS ファイルを直接開くと、ソースが文字として表示される
+- `request.destination` が `script`・worker・worklet 系の要求は、型に関係なく 403 で拒否する（`SERVICE_WORKER.md` 4 節、`SECURITY.md` 4 節）
+- JS を実行するのは、相対参照をインライン化してサンドボックスで表示するときだけ（`SANDBOX_PREVIEW.md`）。インライン化で取り込む資産には、置き換える前の `resolve` の型を使う
 - `wasm` は `application/wasm` でないと `WebAssembly.instantiateStreaming` が失敗するため厳守
 - 未知拡張子のフォールバックは `application/octet-stream`（ダウンロード扱いになりうるが、安全側）
 

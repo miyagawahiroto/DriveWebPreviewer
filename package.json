@@ -4,16 +4,21 @@
   "description": "Google Drive 上の Web ページを外部にアクセス権限を渡さずプレビューする Chrome 拡張機能（Manifest V3）",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "dev": "node build.mjs --watch",
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:e2e": "npm run build && node e2e/run-e2e.mjs",
     "package": "node build.mjs --release && cd dist && zip -r -X ../drive-web-previewer.zip . -x '.*' '**/.*' && cd .."
   },
   "devDependencies": {
     "@types/chrome": "^0.3.9",
     "esbuild": "^0.28.2",
+    "playwright": "^1.65.1",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   },

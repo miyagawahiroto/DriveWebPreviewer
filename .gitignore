@@ -5,6 +5,9 @@ node_modules/
 dist/
 *.zip
 
+# 実ブラウザーの検査の出力（npm run test:e2e）
+e2e/out/
+
 # 環境変数・機密値（Secret は別管理。コミット禁止）
 .env
 .env.*

@@ -12,7 +12,7 @@ Google Drive 単体では HTML をソースコードとして表示してしま�
 |------|------------------|
 | Drive は HTML をレンダリングできず、ソースコードが表示される | Service Worker が仮想 Web サーバーとして HTML を正しい MIME で返す |
 | 外部サービス（DriveToWeb 等）に Drive の権限を渡す不安 | OAuth トークンを `chrome.identity` でブラウザ内に閉じ込め、**外部サーバーへファイルも権限も渡さない** |
-| 相対パス（`href="style.css"` 等）がリンク切れする | CSS・JS・画像の後続リクエストも親フォルダ内から解決して返すため、ページが崩れない |
+| 相対パス（`href="style.css"` 等）がリンク切れする | CSS・画像の後続リクエストも親フォルダ内から解決して返すため、ページが崩れない。JS はページにインライン化してサンドボックスで実行し、拡張のオリジンでは実行しない |
 
 ---
 
@@ -29,7 +29,7 @@ Google Drive 単体では HTML をソースコードとして表示してしま�
             │  対象ファイルを Drive API から取得（Cache API でキャッシュ）
             ▼
 [適切な Content-Type を付けて「通常の Web 応答」として返却]
-            │  後続の CSS / JS / 画像リクエストも同様に親フォルダから解決
+            │  後続の CSS / 画像も親フォルダから解決（JS はインライン化してサンドボックスで実行）
             ▼
 [ブラウザがページをそのままレンダリング]
 ```
@@ -47,12 +47,15 @@ Google Drive 単体では HTML をソースコードとして表示してしま�
 
 ## 開発
 
+Node.js 22.12 以上が必要です（`.nvmrc` の版は 24.22.1。`nvm use` で切り替えられます）。
+
 ```bash
 npm install        # 依存インストール
 npm run dev        # 開発ビルド（watch）
-npm run build      # 本番ビルド（dist/ 出力）
+npm run build      # 本番ビルド（dist/ 出力。dist/THIRD_PARTY_NOTICES.txt も作る）
 npm run typecheck  # 型チェック
 npm test           # ユニットテスト（Vitest）
+npm run test:e2e   # 実ブラウザーの検査（Playwright。初回は npx playwright install chromium）
 ```
 
 ### Chrome への読み込み
@@ -68,7 +71,7 @@ npm test           # ユニットテスト（Vitest）
 
 1. 上記の手順で `dist/` を読み込む
 2. 拡張アイコンのポップアップで **「デモを開く（OAuth 不要）」** をクリック
-3. 新規タブにバンドル同梱のサンプルサイトが表示され、CSS・サブフォルダ画像・JS の相対パスが解決されることを確認
+3. 新規タブにバンドル同梱のサンプルサイトが表示され、CSS・サブフォルダ画像の相対パスが解決され、JS がサンドボックス内で動く（「JS 実行 OK」と表示される）ことを確認
 
 詳細は [docs/DEMO.md](docs/DEMO.md) を参照。
 

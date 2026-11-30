@@ -114,10 +114,10 @@ CASA（ASVS L2）で問われる主要項目と本アプリの実態。多くは
 | トークンの保存 | `chrome.storage.session` のみ（揮発）。永続平文保存なし | ◎ `auth.ts` |
 | 通信の TLS / 宛先限定 | `https://www.googleapis.com/*` のみ | ◎ `manifest.json` host_permissions |
 | 権限最小化 | `identity` / `storage` のみ、`content_scripts` は drive.google.com 限定 | ◎ `manifest.json` |
-| 取得コンテンツ実行リスク | `chrome-extension://` で HTML/JS 実行（拡張ページ CSP 適用） | 留意点として説明（`SECURITY.md` 3.5/4）。サンドボックス化は将来課題 |
+| 取得コンテンツ実行リスク | Drive 由来の JS は、不透明オリジンのサンドボックス（`sandbox.html`。`allow-same-origin` なし・`connect-src 'none'`）でだけ実行する。拡張オリジン（`chrome-extension://`）では、応答の CSP（`script-src 'none'` など）・script／worker 系の要求への `403`・JS の MIME の `text/plain` への置き換えで実行させない | ◎ `SECURITY.md` 3.5／4 節、`SANDBOX_PREVIEW.md`。拡張オリジンで動くのは同梱のコード（Mermaid のランタイムなど）だけ（`SECURITY.md` 4.5 節） |
 | 依存パッケージの既知脆弱性 | ビルド依存（esbuild 等） | 申請前に `npm audit` で確認・更新 |
 
-> 「取得コンテンツを拡張オリジンで実行する」点は評価で問われ得る。データフロー図で「対象は信頼できる自分の Drive ファイル」「外部に出さない」ことを明示し、`SECURITY.md` の対策方針を添えると説明しやすい。
+> 「取得したコンテンツ（Drive 由来の JS）をどこで実行するか」は評価で問われ得る。データフロー図で「拡張オリジンでは実行せず、トークンにも拡張 API にも届かないサンドボックスでだけ実行する」「外部に出さない」ことを明示し、`SECURITY.md` 3.5／4 節の対策を添えると説明しやすい。
 
 ---
 
@@ -129,7 +129,9 @@ CASA（ASVS L2）で問われる主要項目と本アプリの実態。多くは
 - [x] スコープ利用目的の文面を用意（`VERIFICATION_ASSETS.md` 2章）
 - [ ] デモ動画を撮影（台本: `VERIFICATION_ASSETS.md` 3章）
 - [x] `npm audit` を実施 — 検出された脆弱性は **devDependencies のみ（esbuild/vite/vitest）で配布バンドルに非同梱**。本番依存は `marked` のみで指摘なし。`npm audit fix --force` は破壊的変更のため要判断（CASA 必須ではない）
+  - 追記（2026-11-30 時点）: 本番依存は `marked` と `mermaid` の 2 つ。依存を更新したあとの `npm audit` は 0 件
 - [x] トークンのログ出力なしを確認（`console.*` は `service-worker.ts` のエラー出力1件のみ・トークン非出力）
+  - 追記（2026-11-30 時点）: `service-worker.ts` の `console.*` は 3 か所（従来表示への切り替え 2 か所・エラー 1 か所）。出すのは理由コード・例外のクラス名・状態コードだけで、トークン・`err.message`・URL・パス・ID は出さない（`SERVICE_WORKER.md` 4 節の「ログ」）。このほか `preview/mermaid-runtime.ts` に図の描画失敗のログが 1 か所ある。出すのは例外のクラス名だけで、例外そのもの・`err.message`（図のソースが入りうる）は出さない（トークンは扱わない。`MERMAID.md` 6 節）
 - [ ] アーキテクチャ/データフロー図を用意（`ARCHITECTURE.md` ベース）
 - [ ] GCP で OAuth 検証を提出（人間）
 - [ ] 届いた CASA メールの指示（Tier・ポータル・期限）に従い実施（人間）

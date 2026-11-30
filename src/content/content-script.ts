@@ -3,10 +3,13 @@
 // 注意: Drive の DOM 構造は変化しうるため、fileId / parentId の取得は
 // 複数手段のフォールバックで行い、壊れたらこのファイルを直す。
 
+import { createBusyIndicator } from "../lib/busy-indicator.js";
 import type { StartPreviewMessage, StartPreviewResponse } from "../types/message.js";
 
 const BUTTON_ID = "dwp-preview-button";
 const BUTTON_LABEL = "Web プレビュー";
+/** 処理中の文言（200ms 経っても終わらないときだけ出す。docs/UI.md 1 節） */
+const BUSY_LABEL = "プレビューを準備しています…";
 
 /** 現在の URL から fileId を推定する（/file/d/<id>/ 形式）。 */
 function fileIdFromUrl(): string | null {
@@ -108,20 +111,32 @@ async function startPreview(): Promise<void> {
     parentId: target.parentId,
     fileName: target.fileName,
   };
+  // 二重押しを防ぐため、無効化と aria-busy は押した瞬間に行う。
+  // 文言の切り替えは 200ms 遅らせ、一度出したら 500ms は出し続ける（docs/UI.md 1 節）。
   button.disabled = true;
-  button.textContent = "準備中…";
-  let error: string;
+  button.setAttribute("aria-busy", "true");
+  const busy = createBusyIndicator({
+    show: () => {
+      button.textContent = BUSY_LABEL;
+    },
+    hide: () => {
+      button.textContent = BUTTON_LABEL;
+    },
+  });
+  busy.start();
+  let error: string | undefined;
   try {
     const res: StartPreviewResponse | undefined = await chrome.runtime.sendMessage(message);
-    if (res?.ok) return;
-    error = res?.error ?? "不明なエラー";
+    if (!res?.ok) error = res?.error ?? "不明なエラー";
   } catch (err) {
     error = err instanceof Error ? err.message : String(err);
   } finally {
+    await busy.stop();
     button.disabled = false;
-    button.textContent = BUTTON_LABEL;
+    button.removeAttribute("aria-busy");
   }
-  alert(`プレビューの開始に失敗しました: ${error}`);
+  // 失敗の知らせは、ボタンの表示を戻したあとに出す。
+  if (error !== undefined) alert(`プレビューの開始に失敗しました: ${error}`);
 }
 
 /** 画面右下にプレビュー起動ボタンを注入する（最小実装）。 */

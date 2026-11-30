@@ -1,7 +1,7 @@
 // Markdown → HTML 変換（.md / .markdown のプレビュー用）
 // marked をバンドルして使う（リモートコードではないので MV3 制約に抵触しない）。
 // Mermaid 記法（```mermaid）は図のプレースホルダ <pre class="mermaid"> に変換し、
-// 実際の描画はプレビュータブ側の assets/mermaid-runtime.js が行う（docs/MERMAID.md）。
+// 実際の描画はプレビュータブ側の assets/mermaid/mermaid-runtime.js が行う（docs/MERMAID.md）。
 
 import { Marked } from "marked";
 import { escapeHtml } from "./preview-security.js";
@@ -67,8 +67,8 @@ body {
 /** renderMarkdown のオプション。 */
 export interface RenderMarkdownOptions {
   /**
-   * Mermaid 描画ランタイム（assets/mermaid-runtime.js）の絶対 URL。
-   * SW 側で chrome.runtime.getURL("assets/mermaid-runtime.js") を解決して渡す。
+   * Mermaid 描画ランタイム（assets/mermaid/mermaid-runtime.js）の絶対 URL。
+   * SW 側で chrome.runtime.getURL("assets/mermaid/mermaid-runtime.js") を解決して渡す。
    * 指定があり、かつ Markdown に mermaid ブロックが含まれる場合のみ <script> を注入する。
    */
   mermaidRuntimeUrl?: string;

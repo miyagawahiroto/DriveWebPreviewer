@@ -25,7 +25,7 @@ function createChromeMock() {
   const runtime: { lastError: { message: string } | undefined } = { lastError: undefined };
   let pendingFlow: { callback: FlowCallback; state: string | null } | undefined;
   let overlapCount = 0;
-  const launchWebAuthFlow = vi.fn((details: chrome.identity.WebAuthFlowOptions, callback: FlowCallback) => {
+  const launchWebAuthFlow = vi.fn((details: chrome.identity.WebAuthFlowDetails, callback: FlowCallback) => {
     if (pendingFlow) {
       overlapCount += 1;
       runtime.lastError = { message: FLOW_ALREADY_OPEN_ERROR };

@@ -30,6 +30,13 @@ onMessage(start_preview { fileId, parentId, fileName })
 
 `previewUrl(sessionId, path)` = `chrome.runtime.getURL("preview/" + sessionId + "/" + path)`
 
+認証の問い合わせとサインインも background が受ける（popup は認証フローを自分で起動しない。`AUTH.md`・`UI.md`）。
+
+| 種別 | 処理 | 応答 |
+|------|------|------|
+| `get_auth_state` | `isSignedIn()`（非対話の取得を試す） | `{ signedIn }` |
+| `sign_in` | `getToken(true)`（対話的な取得） | 成功で `{ signedIn: true }`、失敗で `{ signedIn: false, error }` |
+
 ## 4. fetch インターセプト
 
 ```
@@ -55,7 +62,7 @@ self.addEventListener("fetch", (event) => {
 8. `contentType = content-type.resolve(relativePath, mimeType)`
 9. **応答の組み立て（メモリ方針は `PERFORMANCE.md`）**:
    - **Markdown（`.md` / `.markdown`）** → テキスト取得 → `lib/markdown.ts` で HTML 変換 → `text/html` で返す（キャッシュする）
-   - 全文の HTML ナビゲーション要求でサイズ上限以下なら `wrapHtmlForPreview` に渡す（キャッシュする）。自己完結または相対参照をすべてインライン化できればサンドボックスのホストページを返し、未解決なら見た目だけを表示する HTML を返す。
+   - 全文の HTML ナビゲーション要求で `Content-Length` が `LARGE_FILE_THRESHOLD` 以下（ちょうど同じ値を含む。不明なときも含む）なら `wrapHtmlForPreview` に渡す（キャッシュする）。自己完結または相対参照をすべてインライン化できればサンドボックスのホストページを返し、未解決なら見た目だけを表示する HTML を返す（切り替えた理由をログに出す。後述の「ログ」）。
    - `Range` あり → `206` を `Content-Range` 付きでストリーミング透過（非キャッシュ）
    - `Content-Length` が `LARGE_FILE_THRESHOLD` 超 → `body` をストリーミング透過（非キャッシュ）
    - それ以外（小ファイル）→ `arrayBuffer()` 化して `Response` を作り、`cache.put` してから返す
@@ -69,7 +76,7 @@ self.addEventListener("fetch", (event) => {
 |------|-------------|
 | Drive・デモファイルの直接配信（HTML、SVG、XML、その他の形式すべて） | `script-src 'none'; object-src 'none'; base-uri 'self'` |
 | サンドボックスのホスト | `script-src <preview-host.js の絶対 URL>; object-src 'none'; base-uri 'none'` |
-| Markdown | 通常は直接配信と同じ CSP。Mermaid ランタイムを読み込む場合のみ、`script-src` で拡張機能の `assets/` ディレクトリを許可する |
+| Markdown | 通常は直接配信と同じ CSP。Mermaid ランタイム（`assets/mermaid/mermaid-runtime.js`）を読み込む場合のみ、`script-src` で拡張機能の `assets/mermaid/` ディレクトリ（Mermaid のランタイムと塊だけを置く）を許可する。`assets/` 全体は許可しない（`MERMAID.md` 3 節） |
 | エラーページ | `default-src 'none'; style-src 'unsafe-inline'` |
 
 ### エントリの決定（特定ファイル単体プレビュー）
@@ -97,6 +104,23 @@ self.addEventListener("fetch", (event) => {
 | Drive API 失敗 | 502 | 簡易 HTML |
 
 エラーページでは `message` と `detail` を HTML エスケープする。`respondWith` に `Response` を返し、タブが無限ローディングにならないようにする。
+
+URL のパーセント符号化が壊れている（`decodeURIComponent` が失敗する）ときは「不正なプレビュー URL」として 404 を返す。
+
+### ログ（観測可能性）
+
+従来表示への切り替えとエラー応答では、なぜそうなったかを追えるよう、理由の区分だけを `console` に出す。Drive のファイル名や中身が混ざらないよう、出す項目を固定する。
+
+| 場面 | 出力先 | 出す内容（例） |
+|------|--------|---------------|
+| インライン化の途中で例外が起き、従来表示へ切り替えた | `console.warn` | `[preview] fallback to plain` と `{ reason: "inline_error", errorName: "InlineSizeExceededError" }` |
+| インライン化のあとも相対参照が残り、従来表示へ切り替えた | `console.warn` | `[preview] fallback to plain` と `{ reason: "unresolved_reference" }` |
+| 応答の生成中に例外が起き、エラーページを返した | `console.error` | `[preview] failed` と `{ reason: "request_failed", status: 502, errorName: "TypeError" }` |
+
+- **出す項目**: 決まった文言の理由コード（`inline_error`・`unresolved_reference`・`request_failed`）、例外のクラス名（`err.name`。`Error` でない値は `non_error`）、応答で返す HTTP の状態コード（401・403・502）
+- **出さない項目**: `err.message`（Drive のエラー本文やファイル名が入りうる）、URL、相対パス、ファイル ID、セッション ID、OAuth トークン、ファイルの中身
+- Drive API の例外（`DriveAuthError`・`DriveForbiddenError`・`DriveServerError`）は、`name` に自分のクラス名を設定している（`lib/drive-api.ts`）。そのため `errorName` で見分けられる（例: 401 のときは `DriveAuthError`）。
+- エラーページの `detail` には、これまでどおり `err.message` を HTML エスケープして表示する。プレビュータブを開いた本人にだけ見える画面であり、ログとは扱いを分ける。
 
 ## 5. preview タブの初期 HTML
 

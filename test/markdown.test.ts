@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isMarkdown, renderMarkdown } from "../src/lib/markdown.js";
 
-const RUNTIME_URL = "chrome-extension://abc/assets/mermaid-runtime.js";
+const RUNTIME_URL = "chrome-extension://abc/assets/mermaid/mermaid-runtime.js";
 
 describe("isMarkdown", () => {
   it(".md / .markdown を Markdown と判定する（大文字・クエリ・ハッシュ込み）", () => {

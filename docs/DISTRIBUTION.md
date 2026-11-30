@@ -52,6 +52,37 @@
 
 クライアント ID・スコープ・審査などはすべて開発者側の関心事で、ユーザーには見えない。
 
-## 5. 関連
+## 5. 第三者ライセンスの表示
+
+配布物（`dist/`、ストアに上げる zip）には、`marked`・`mermaid` と、mermaid が使うパッケージ（`dompurify`・`katex`・`elkjs` など）のコードがバンドルされて入る。これらのライセンス表示を配布物に同梱する。
+
+### 5.1 何を・どこに
+
+- ファイル: `dist/THIRD_PARTY_NOTICES.txt`（`npm run package` の zip にもそのまま入る）
+- 載せるパッケージ: **実際にバンドルに入った** npm パッケージだけ（esbuild の `metafile` で、出力に 1 バイト以上入った入力ファイルの持ち主のパッケージ）。tree shaking で中身が残らなかったパッケージは載せない
+- パッケージごとに載せる項目
+  - 名前と版（パッケージの `package.json` の `name`・`version`）
+  - ライセンスの表記（`package.json` の `license` をそのまま。`OR` などの式も書き換えない）
+  - 入手元（`repository` の URL。無ければ `homepage`。どちらも無ければ npm のパッケージのページ）
+  - ライセンス本文（パッケージのフォルダー直下の `LICENSE*`／`LICENCE*`／`NOTICE*`／`COPYING*` の中身。大文字・小文字は問わない。名前順にすべて。`.js`・`.json` などプログラムのファイルは除く。無ければ「同梱のライセンス本文なし」と書く）
+- 並び順は名前順（同じ名前で版が違うものは版の順）。日時など実行ごとに変わる値は入れず、同じ依存なら何度ビルドしても同じ内容になる
+
+### 5.2 どう作るか
+
+- `build.mjs` が本体と Mermaid のビルドで `metafile` を受け取り、`scripts/third-party-notices.mjs` で一覧を作って書き出す
+- バンドルに入ったパッケージに `license` の表記が無いものがあれば、**ビルドを失敗させる**（表示が黙って抜けないようにする）。そのパッケージのライセンスを人が確かめ、扱いを決めてから進める
+- 確かめた結果は `scripts/third-party-notices.mjs` の `LICENSE_OVERRIDES` に「名前@版」をキーにして書く。版ごとに書くため、パッケージの版が変わればまたビルドが止まり、確かめ直すことになる。表示では、`package.json` ではなく同梱のライセンス本文から確かめた表記であることを書き添える
+  - 2026-11-30 時点: `khroma@2.1.0`（mermaid が使う色の計算）は `package.json` に `license` が無いが、同梱の `license` ファイルの本文が「The MIT License (MIT)」のため `MIT` とした
+- watch モード（`npm run dev`）では作らない。開発用のビルドは配布しないため。配布前は必ず `npm run build`（または `npm run package`）で作り直す
+
+### 5.3 elkjs のライセンス（未決定）
+
+mermaid 12 への更新で `elkjs` が配布物に入るようになった（Mermaid の分割された塊 `assets/mermaid/elk-*.js` など）。`elkjs` のライセンスは `EPL-2.0 OR GPL-3.0-or-later` で、どちらか 1 つを選んで従う形になっている。
+
+- **どちらを適用するかは人が決める（未決定）**。決めるまでは、表示にはパッケージの宣言どおり `EPL-2.0 OR GPL-3.0-or-later` と載せ、入手元の URL（ソースコードの入手先）を載せる
+- 決めたら、この節に結論と理由を書き、必要なら `THIRD_PARTY_NOTICES.txt` の作り方（表記の扱い）を見直す
+- 公開前の確認項目は `PUBLISHING.md` 1 節
+
+## 6. 関連
 
 `SETUP_OAUTH.md` / `AUTH.md` / `SECURITY.md`

@@ -53,7 +53,7 @@ describe("プレビュー応答のセキュリティ見出し", () => {
   });
 
   it("Mermaid を含む Markdown は指定されたアセットディレクトリだけを許可する", () => {
-    const url = "chrome-extension://abc/assets/";
+    const url = "chrome-extension://abc/assets/mermaid/";
     expect(buildMarkdownCsp(url)).toBe(`script-src ${url}; object-src 'none'; base-uri 'self'`);
   });
 

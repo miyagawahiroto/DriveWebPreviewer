@@ -113,6 +113,25 @@ async function resolvePathCached(
   return result;
 }
 
+// ---- ログ（docs/SERVICE_WORKER.md 4 節の「ログ」）--------------------------
+// 出すのは決まった理由コード・例外のクラス名・状態コードだけ。
+// err.message（Drive のエラー本文やファイル名が入りうる）・URL・パス・ID・トークンは出さない。
+
+type FallbackReason = "inline_error" | "unresolved_reference";
+
+/** ログに出してよい例外の区分（クラス名）。message は読まない。 */
+function errorName(err: unknown): string {
+  return err instanceof Error ? err.name : "non_error";
+}
+
+/** 従来表示（JS を実行しない）へ切り替えた理由を出す。 */
+function logFallbackToPlain(reason: FallbackReason, err?: unknown): void {
+  console.warn(
+    "[preview] fallback to plain",
+    err === undefined ? { reason } : { reason, errorName: errorName(err) },
+  );
+}
+
 // ---- エラー応答 -----------------------------------------------------------
 
 function errorResponse(status: number, message: string, detail?: string): Response {
@@ -202,12 +221,18 @@ async function wrapHtmlForPreview(
       const inlined = await inlineHtmlResources(html, entryPath, makeResourceFetcher(session), {
         maxTotalBytes: LARGE_FILE_THRESHOLD,
       });
-      docHtml = hasRelativeSubresource(inlined) ? null : inlined;
+      if (hasRelativeSubresource(inlined)) {
+        // ESM・srcset・取得できなかった参照などが残った（従来表示へフォールバック）
+        logFallbackToPlain("unresolved_reference");
+        docHtml = null;
+      } else {
+        docHtml = inlined;
+      }
     } catch (err) {
       // 認証/権限エラーは握りつぶさず外側ハンドラの 401/403 メッセージに委ねる
       if (err instanceof DriveAuthError || err instanceof DriveForbiddenError) throw err;
       // サイズ超過・パース失敗等はインライン化を諦める（従来表示へフォールバック）
-      console.warn("[preview] inline failed, fallback to plain");
+      logFallbackToPlain("inline_error", err);
       docHtml = null;
     }
   }
@@ -254,12 +279,13 @@ async function serveFromDrive(
   if (isMarkdown(relativePath)) {
     const mdRes = await getMediaRaw(resolved.fileId);
     const md = await mdRes.text();
-    // Mermaid 描画ランタイムは preview/ 配下を避け assets/ から配信する（docs/MERMAID.md）
-    const mermaidRuntimeUrl = chrome.runtime.getURL("assets/mermaid-runtime.js");
+    // Mermaid 描画ランタイムは preview/ 配下を避け assets/mermaid/ から配信する（docs/MERMAID.md）
+    const mermaidRuntimeUrl = chrome.runtime.getURL("assets/mermaid/mermaid-runtime.js");
     const { html, includesMermaidRuntime } = await renderMarkdownPage(md, relativePath.split("/").pop() ?? relativePath, {
       mermaidRuntimeUrl,
     });
-    const csp = buildMarkdownCsp(includesMermaidRuntime ? chrome.runtime.getURL("assets/") : undefined);
+    // CSP は Mermaid のランタイムと塊だけを置く assets/mermaid/ に絞る（assets/preview-host.js などは許可しない）
+    const csp = buildMarkdownCsp(includesMermaidRuntime ? chrome.runtime.getURL("assets/mermaid/") : undefined);
     const response = new Response(html, {
       headers: buildPreviewHeaders("text/html; charset=utf-8", csp),
     });
@@ -358,12 +384,14 @@ async function handlePreviewRequest(request: Request): Promise<Response> {
     }
     return await serveFromDrive(session, relativePath, rangeHeader, isNavigate);
   } catch (err) {
-    console.error("[preview] failed");
+    const status = err instanceof DriveAuthError ? 401 : err instanceof DriveForbiddenError ? 403 : 502;
+    // ログには理由の区分だけを出す。detail（err.message）はエラーページにだけ表示する。
+    console.error("[preview] failed", { reason: "request_failed", status, errorName: errorName(err) });
     const detail = err instanceof Error ? err.message : String(err);
-    if (err instanceof DriveAuthError) {
+    if (status === 401) {
       return errorResponse(401, "Google の認証が切れています。再度サインインしてください。", detail);
     }
-    if (err instanceof DriveForbiddenError) {
+    if (status === 403) {
       return errorResponse(
         403,
         "Drive へのアクセスが拒否されました（API 未有効化・スコープ不足・権限なしのいずれか）。",

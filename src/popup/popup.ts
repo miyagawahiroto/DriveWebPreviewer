@@ -25,13 +25,36 @@ function renderStatus(signedIn: boolean): void {
   }
 }
 
+/** 認証状態を取得できなかったとき。サインインはできるようにしておく（docs/UI.md 2 節）。 */
+function renderUnknown(): void {
+  statusEl.textContent = "認証状態を確認できませんでした。";
+  signinBtn.style.display = "block";
+  signinBtn.disabled = false;
+}
+
+/** サインインに失敗したとき。理由は background の応答の error。 */
+function renderSignInFailed(reason: string): void {
+  statusEl.textContent = `サインインに失敗しました: ${reason}`;
+  signinBtn.style.display = "block";
+}
+
 function refresh(): void {
   const message: GetAuthStateMessage = { type: "get_auth_state" };
-  chrome.runtime.sendMessage(message, (res: AuthStateResponse | undefined) => {
-    // 初回の状態取得が遅れても、サインイン操作の表示を上書きしない。
-    if (chrome.runtime.lastError || signInRequested || !res) return;
-    renderStatus(res.signedIn);
-  });
+  try {
+    chrome.runtime.sendMessage(message, (res: AuthStateResponse | undefined) => {
+      // lastError は読まないと Chrome が警告を出すため、先に読む。
+      const failed = chrome.runtime.lastError !== undefined || !res;
+      // 初回の状態取得が遅れても、サインイン操作の表示を上書きしない。
+      if (signInRequested) return;
+      if (failed) {
+        renderUnknown();
+        return;
+      }
+      renderStatus(res.signedIn);
+    });
+  } catch {
+    if (!signInRequested) renderUnknown();
+  }
 }
 
 signinBtn.addEventListener("click", async () => {
@@ -41,8 +64,11 @@ signinBtn.addEventListener("click", async () => {
   const message: SignInMessage = { type: "sign_in" };
   try {
     const res: AuthStateResponse | undefined = await chrome.runtime.sendMessage(message);
-    renderStatus(res?.signedIn ?? false);
-    if (res?.error) statusEl.textContent = res.error;
+    if (res?.error) {
+      renderSignInFailed(res.error);
+    } else {
+      renderStatus(res?.signedIn ?? false);
+    }
   } catch {
     // 認証画面が開いて popup が閉じても、background で認証は続く。
     renderStatus(false);

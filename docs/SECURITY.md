@@ -48,7 +48,14 @@ Drive やデモに含まれる JavaScript を実行するのは、不透明オ�
 1. `script`・worker・worklet 系の要求は、セッション、キャッシュ、配信元を参照する前に `403` で拒否する。
 2. エラー、Range、ストリーミング、キャッシュ対象を含むすべてのプレビュー応答に `X-Content-Type-Options: nosniff` を付ける。
 3. JavaScript の MIME タイプは、直接プレビューしたときにソースを表示できるよう `text/plain; charset=utf-8` に置き換える。
-4. プレビュー応答に CSP を付けて MV3 の既定 CSP と併用する。取得したファイルの直接配信と通常の Markdown は `script-src 'none'` を指定し、サンドボックスのホストは `preview-host.js`、Mermaid を含む Markdown は同梱の `assets/` 配下だけを許可する。エラーページは `default-src 'none'` を基本とし、本文に埋め込むメッセージと詳細を HTML エスケープする。
+4. プレビュー応答に CSP を付けて MV3 の既定 CSP と併用する。取得したファイルの直接配信と通常の Markdown は `script-src 'none'` を指定し、サンドボックスのホストは `preview-host.js`、Mermaid を含む Markdown は同梱の `assets/mermaid/` 配下（Mermaid のランタイムと分割された塊だけを置くフォルダー）だけを許可する。`assets/` 直下の `preview-host.js` など、Mermaid 以外の同梱スクリプトは Markdown の応答からは読み込めない（`MERMAID.md` 3 節）。エラーページは `default-src 'none'` を基本とし、本文に埋め込むメッセージと詳細を HTML エスケープする。
+
+## 4.5 既知の制約・残存リスク
+
+- 従来表示（サンドボックスに入らない HTML）と Markdown の表示では、ページ自身が参照する外部の画像・CSS・`<iframe>`・`<form>` の送信先を制限していない。これらの応答の CSP が指定するのは `script-src`・`object-src`・`base-uri` だけである（4 節）。
+- これらの表示では JavaScript を実行しないため、ページから OAuth トークン・拡張 API（`chrome.*`）・Drive の他のファイルには届かない。
+- サンドボックス表示は `img-src data: blob:` などで外部からの読み込みを止めており（3.5 節、`SANDBOX_PREVIEW.md`）、従来表示・Markdown とは方針が違う。
+- Mermaid を含む Markdown の応答は `script-src` で `assets/mermaid/` 配下を許可するため、Markdown 内の生 HTML から、このフォルダーにある同梱スクリプト（Mermaid のランタイムと塊。どれも拡張に同梱した自分のコード）を読み込ませることはできる。Drive 由来のコードは実行されず、`assets/` 直下の `preview-host.js` など他の同梱スクリプトも読み込めない（実ブラウザーの検査 D で確かめる。`TESTING.md` 3.1 節）。
 
 ## 5. 機密値の管理
 
