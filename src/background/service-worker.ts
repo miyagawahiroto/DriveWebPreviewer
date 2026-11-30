@@ -20,14 +20,23 @@ import {
   listFolderFiles,
 } from "../lib/drive-api.js";
 import { getDemoFile } from "../lib/demo-content.js";
-import { isMarkdown, renderMarkdown } from "../lib/markdown.js";
+import { isMarkdown, renderMarkdownPage } from "../lib/markdown.js";
 import { hasRelativeSubresource } from "../lib/html-analyze.js";
 import {
   inlineHtmlResources,
   type ResourceFetcher,
 } from "../lib/inline-resources.js";
-import { isRequestMessage, type StartPreviewResponse } from "../types/message.js";
-import { ensureToken, isSignedIn } from "../lib/auth.js";
+import {
+  buildErrorCsp,
+  buildMarkdownCsp,
+  buildPreviewHeaders,
+  buildRawPreviewCsp,
+  buildSandboxHostCsp,
+  escapeHtml,
+  isScriptDestination,
+} from "../lib/preview-security.js";
+import { isRequestMessage, type AuthStateResponse, type StartPreviewResponse } from "../types/message.js";
+import { ensureToken, getToken, isSignedIn } from "../lib/auth.js";
 import { DEMO_ROOT, type PreviewSession } from "../types/preview.js";
 import { DRIVE_FOLDER_MIME } from "../types/drive.js";
 
@@ -57,10 +66,14 @@ function parsePreviewUrl(url: string): ParsedPreviewUrl | null {
     // preview/<sessionId> のみ → エントリ（index.html 相当）
     return { sessionId: rest, relativePath: "" };
   }
-  return {
-    sessionId: rest.slice(0, slash),
-    relativePath: decodeURIComponent(rest.slice(slash + 1)),
-  };
+  try {
+    return {
+      sessionId: rest.slice(0, slash),
+      relativePath: decodeURIComponent(rest.slice(slash + 1)),
+    };
+  } catch {
+    return null;
+  }
 }
 
 // ---- パス解決のメモ化 + in-flight 重複排除（docs/PERFORMANCE.md）----------
@@ -100,14 +113,26 @@ async function resolvePathCached(
   return result;
 }
 
-// ---- エラー応答 -----------------------------------------------------------
+// ---- ログ（docs/SERVICE_WORKER.md 4 節の「ログ」）--------------------------
+// 出すのは決まった理由コード・例外のクラス名・状態コードだけ。
+// err.message（Drive のエラー本文やファイル名が入りうる）・URL・パス・ID・トークンは出さない。
 
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+type FallbackReason = "inline_error" | "unresolved_reference";
+
+/** ログに出してよい例外の区分（クラス名）。message は読まない。 */
+function errorName(err: unknown): string {
+  return err instanceof Error ? err.name : "non_error";
 }
+
+/** 従来表示（JS を実行しない）へ切り替えた理由を出す。 */
+function logFallbackToPlain(reason: FallbackReason, err?: unknown): void {
+  console.warn(
+    "[preview] fallback to plain",
+    err === undefined ? { reason } : { reason, errorName: errorName(err) },
+  );
+}
+
+// ---- エラー応答 -----------------------------------------------------------
 
 function errorResponse(status: number, message: string, detail?: string): Response {
   const detailHtml = detail
@@ -116,13 +141,13 @@ function errorResponse(status: number, message: string, detail?: string): Respon
   const body = `<!doctype html><html lang="ja"><meta charset="utf-8">
 <title>DriveWebPreviewer</title>
 <body style="font-family:sans-serif;padding:2rem;color:#333">
-<h1>${status}</h1><p>${message}</p>
+<h1>${status}</h1><p>${escapeHtml(message)}</p>
 ${detailHtml}
 <p>Drive のファイルを選び直して、もう一度プレビューを実行してください。</p>
 </body></html>`;
   return new Response(body, {
     status,
-    headers: { "Content-Type": "text/html; charset=utf-8" },
+    headers: buildPreviewHeaders("text/html; charset=utf-8", buildErrorCsp()),
   });
 }
 
@@ -140,11 +165,10 @@ function isHtmlType(type: string): boolean {
  * 元 HTML を JSON 文字列として安全に埋め込み（`<` をエスケープして </script> 注入を防ぐ）、
  * サンドボックス iframe（緩い CSP）へ preview-host.js が postMessage で渡して描画させる。
  */
-function buildSandboxHostPage(docHtml: string): string {
-  // JSON.stringify 後に "<" を "<" に置換して、埋め込み <script> の早期終了/注入を防ぐ
+function buildSandboxHostPage(docHtml: string, hostScriptUrl: string): string {
+  // JSON.stringify 後に "<" を "\u003c" に置換して、埋め込み <script> の早期終了や注入を防ぐ。
   const embedded = JSON.stringify(docHtml).replace(/</g, "\\u003c");
   const sandboxUrl = chrome.runtime.getURL("sandbox.html");
-  const hostScriptUrl = chrome.runtime.getURL("assets/preview-host.js");
   return `<!doctype html><html lang="ja"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DriveWebPreviewer</title>
@@ -156,8 +180,17 @@ function buildSandboxHostPage(docHtml: string): string {
 </body></html>`;
 }
 
-/** ルート基準パスを Drive 解決＋取得する ResourceFetcher を作る（インライン化用）。 */
+/** ルート基準パスで Drive またはデモの資産を取得する ResourceFetcher を作る。 */
 function makeResourceFetcher(session: PreviewSession): ResourceFetcher {
+  if (session.source === "demo") {
+    const encoder = new TextEncoder();
+    return async (rootPath) => {
+      const content = getDemoFile(rootPath);
+      if (content === null) return null;
+      return { bytes: encoder.encode(content), contentType: contentType.resolve(rootPath) };
+    };
+  }
+
   return async (rootPath) => {
     const resolved = await resolvePathCached(session, rootPath);
     if (!resolved) return null;
@@ -174,48 +207,61 @@ function makeResourceFetcher(session: PreviewSession): ResourceFetcher {
  * エントリ HTML を、構成に応じてサンドボックス or 従来表示の Response にする。
  * - 相対参照なし（1 ファイル完結）→ そのままサンドボックス（docs/SANDBOX_PREVIEW.md 2）
  * - 相対参照あり → 全インライン化を試み、完全に取り込めればサンドボックス（同 3.5）。
- *   取り込めない（取得失敗・ESM 残存・サイズ超過）→ 従来表示にフォールバック（SW が解決）。
+ *   取り込めない（取得失敗・ESM 残存・サイズ超過）→ JS を実行しない従来表示。
  */
 async function wrapHtmlForPreview(
   html: string,
   session: PreviewSession,
   entryPath: string,
 ): Promise<Response> {
-  let body: string;
-  if (!hasRelativeSubresource(html)) {
-    body = buildSandboxHostPage(html);
-  } else {
-    let inlined: string | null = null;
+  let docHtml: string | null = html;
+  if (hasRelativeSubresource(html)) {
     try {
       // バジェットはエントリのサイズガード（LARGE_FILE_THRESHOLD）と基準を揃える
-      inlined = await inlineHtmlResources(html, entryPath, makeResourceFetcher(session), {
+      const inlined = await inlineHtmlResources(html, entryPath, makeResourceFetcher(session), {
         maxTotalBytes: LARGE_FILE_THRESHOLD,
       });
+      if (hasRelativeSubresource(inlined)) {
+        // ESM・srcset・取得できなかった参照などが残った（従来表示へフォールバック）
+        logFallbackToPlain("unresolved_reference");
+        docHtml = null;
+      } else {
+        docHtml = inlined;
+      }
     } catch (err) {
       // 認証/権限エラーは握りつぶさず外側ハンドラの 401/403 メッセージに委ねる
       if (err instanceof DriveAuthError || err instanceof DriveForbiddenError) throw err;
       // サイズ超過・パース失敗等はインライン化を諦める（従来表示へフォールバック）
-      console.warn("[preview] inline failed, fallback to plain:", err);
-      inlined = null;
+      logFallbackToPlain("inline_error", err);
+      docHtml = null;
     }
-    body = inlined !== null && !hasRelativeSubresource(inlined)
-      ? buildSandboxHostPage(inlined)
-      : html;
   }
-  return new Response(body, {
-    headers: { "Content-Type": "text/html; charset=utf-8" },
+  if (docHtml === null) {
+    return new Response(html, {
+      headers: buildPreviewHeaders("text/html; charset=utf-8", buildRawPreviewCsp()),
+    });
+  }
+
+  const hostScriptUrl = chrome.runtime.getURL("assets/preview-host.js");
+  return new Response(buildSandboxHostPage(docHtml, hostScriptUrl), {
+    headers: buildPreviewHeaders("text/html; charset=utf-8", buildSandboxHostCsp(hostScriptUrl)),
   });
 }
 
 // ---- 配信元: デモ ---------------------------------------------------------
 
-function serveFromDemo(relativePath: string): Response {
+async function serveFromDemo(
+  session: PreviewSession,
+  relativePath: string,
+  isNavigate: boolean,
+): Promise<Response> {
   const content = getDemoFile(relativePath);
   if (content === null) {
     return errorResponse(404, `デモにファイルがありません: ${relativePath}`);
   }
   const type = contentType.resolve(relativePath);
-  return new Response(content, { headers: { "Content-Type": type } });
+  if (isNavigate && isHtmlType(type)) return wrapHtmlForPreview(content, session, relativePath);
+  return new Response(content, { headers: buildPreviewHeaders(type, buildRawPreviewCsp()) });
 }
 
 // ---- 配信元: Drive --------------------------------------------------------
@@ -233,13 +279,15 @@ async function serveFromDrive(
   if (isMarkdown(relativePath)) {
     const mdRes = await getMediaRaw(resolved.fileId);
     const md = await mdRes.text();
-    // Mermaid 描画ランタイムは preview/ 配下を避け assets/ から配信する（docs/MERMAID.md）
-    const mermaidRuntimeUrl = chrome.runtime.getURL("assets/mermaid-runtime.js");
-    const html = await renderMarkdown(md, relativePath.split("/").pop() ?? relativePath, {
+    // Mermaid 描画ランタイムは preview/ 配下を避け assets/mermaid/ から配信する（docs/MERMAID.md）
+    const mermaidRuntimeUrl = chrome.runtime.getURL("assets/mermaid/mermaid-runtime.js");
+    const { html, includesMermaidRuntime } = await renderMarkdownPage(md, relativePath.split("/").pop() ?? relativePath, {
       mermaidRuntimeUrl,
     });
+    // CSP は Mermaid のランタイムと塊だけを置く assets/mermaid/ に絞る（assets/preview-host.js などは許可しない）
+    const csp = buildMarkdownCsp(includesMermaidRuntime ? chrome.runtime.getURL("assets/mermaid/") : undefined);
     const response = new Response(html, {
-      headers: { "Content-Type": "text/html; charset=utf-8" },
+      headers: buildPreviewHeaders("text/html; charset=utf-8", csp),
     });
     await cache.put(session.sessionId, relativePath, response.clone());
     return response;
@@ -257,8 +305,8 @@ async function serveFromDrive(
   if (isNavigate && !rangeHeader && isHtmlType(type)) {
     // 巨大な自己完結 HTML（data URI を多用したページ等）は全文バッファ＋JSON 複製＋
     // ホストページ生成でメモリを数倍に展開してしまう。Content-Length が閾値超なら
-    // サンドボックス化せず、下の通常/ストリーミング配信に委ねる（インライン JS は
-    // 動かないが安全側のフォールバック）。Content-Length 不明時はバッファして扱う。
+    // サンドボックス化せず、下のスクリプト実行を禁止した配信に委ねる。
+    // Content-Length 不明時はバッファして扱う。
     const lengthHeader = driveRes.headers.get("Content-Length");
     const length = lengthHeader ? Number(lengthHeader) : NaN;
     if (!(Number.isFinite(length) && length > LARGE_FILE_THRESHOLD)) {
@@ -270,9 +318,11 @@ async function serveFromDrive(
     // 閾値超過 → 以降の通常配信パスへフォールスルー（driveRes.body は未消費）
   }
 
+  const headers = buildPreviewHeaders(type, buildRawPreviewCsp());
+  headers.set("Accept-Ranges", "bytes");
+
   // Range 応答（206）: 部分応答はそのまま透過し、キャッシュしない。
   if (rangeHeader && driveRes.status === 206) {
-    const headers = new Headers({ "Content-Type": type, "Accept-Ranges": "bytes" });
     const contentRange = driveRes.headers.get("Content-Range");
     if (contentRange) headers.set("Content-Range", contentRange);
     const len = driveRes.headers.get("Content-Length");
@@ -284,16 +334,13 @@ async function serveFromDrive(
   const lengthHeader = driveRes.headers.get("Content-Length");
   const length = lengthHeader ? Number(lengthHeader) : NaN;
   if (Number.isFinite(length) && length > LARGE_FILE_THRESHOLD) {
-    const headers = new Headers({ "Content-Type": type, "Accept-Ranges": "bytes" });
     headers.set("Content-Length", lengthHeader as string);
     return new Response(driveRes.body, { headers });
   }
 
   // 小ファイル: バッファ化してキャッシュ。
   const bytes = await driveRes.arrayBuffer();
-  const response = new Response(bytes, {
-    headers: { "Content-Type": type, "Accept-Ranges": "bytes" },
-  });
+  const response = new Response(bytes, { headers });
   await cache.put(session.sessionId, relativePath, response.clone());
   return response;
 }
@@ -301,39 +348,50 @@ async function serveFromDrive(
 // ---- リクエスト処理 -------------------------------------------------------
 
 async function handlePreviewRequest(request: Request): Promise<Response> {
+  if (isScriptDestination(request.destination)) {
+    return new Response("スクリプトの読み込みは無効です。", {
+      status: 403,
+      headers: buildPreviewHeaders("text/plain; charset=utf-8", buildErrorCsp()),
+    });
+  }
+
   const parsed = parsePreviewUrl(request.url);
   if (!parsed) return errorResponse(404, "不正なプレビュー URL です。");
 
   const { sessionId } = parsed;
   const relativePath = parsed.relativePath === "" ? "index.html" : parsed.relativePath;
 
-  const session = await sessionState.load(sessionId);
-  if (!session) {
-    return errorResponse(404, "プレビューセッションが見つかりません（期限切れの可能性）。");
-  }
-
-  const rangeHeader = request.headers.get("Range");
-  // トップレベルのドキュメント遷移か（サンドボックス出し分けの対象判定に使う）
-  const isNavigate = request.mode === "navigate";
-
-  // Range 以外はキャッシュ参照（Range は部分応答のため都度取得）
-  if (!rangeHeader) {
-    const cached = await cache.match(sessionId, relativePath);
-    if (cached) return cached;
-  }
-
   try {
+    const session = await sessionState.load(sessionId);
+    if (!session) {
+      return errorResponse(404, "プレビューセッションが見つかりません（期限切れの可能性）。");
+    }
+
+    const rangeHeader = request.headers.get("Range");
+    const isNavigate = request.mode === "navigate";
+
+    // 旧バージョンが保存した応答は防御用の見出しを持たないため、配信元から取得し直す。
+    if (!rangeHeader) {
+      const cached = await cache.match(sessionId, relativePath);
+      if (cached?.headers.get("X-Content-Type-Options") === "nosniff" &&
+          cached.headers.has("Content-Security-Policy")) {
+        return cached;
+      }
+    }
+
     if (session.source === "demo") {
-      return serveFromDemo(relativePath);
+      return await serveFromDemo(session, relativePath, isNavigate);
     }
     return await serveFromDrive(session, relativePath, rangeHeader, isNavigate);
   } catch (err) {
-    console.error("[preview] failed:", err);
+    const status = err instanceof DriveAuthError ? 401 : err instanceof DriveForbiddenError ? 403 : 502;
+    // ログには理由の区分だけを出す。detail（err.message）はエラーページにだけ表示する。
+    console.error("[preview] failed", { reason: "request_failed", status, errorName: errorName(err) });
     const detail = err instanceof Error ? err.message : String(err);
-    if (err instanceof DriveAuthError) {
+    if (status === 401) {
       return errorResponse(401, "Google の認証が切れています。再度サインインしてください。", detail);
     }
-    if (err instanceof DriveForbiddenError) {
+    if (status === 403) {
       return errorResponse(
         403,
         "Drive へのアクセスが拒否されました（API 未有効化・スコープ不足・権限なしのいずれか）。",
@@ -384,11 +442,17 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       return true;
     }
     case "get_auth_state": {
-      void isSignedIn().then((signedIn) => sendResponse({ signedIn }));
+      void isSignedIn().then((signedIn) => sendResponse({ signedIn } satisfies AuthStateResponse));
       return true;
     }
     case "sign_in": {
-      void isSignedIn().then((signedIn) => sendResponse({ signedIn }));
+      void getToken(true).then(
+        () => sendResponse({ signedIn: true } satisfies AuthStateResponse),
+        (err: unknown) => sendResponse({
+          signedIn: false,
+          error: err instanceof Error ? err.message : String(err),
+        } satisfies AuthStateResponse),
+      );
       return true;
     }
     default:

@@ -11,12 +11,21 @@ import {
 
 export const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
 
+// 各例外は name に自分のクラス名を入れる。SW のログの errorName で見分けるため
+// （docs/SERVICE_WORKER.md 4 節の「ログ」）。
+
 /** Drive API 呼び出しで認証エラー時に投げる。Service Worker 側で 401 に変換する。 */
-export class DriveAuthError extends Error {}
+export class DriveAuthError extends Error {
+  override name = "DriveAuthError";
+}
 /** 権限エラー（403）。 */
-export class DriveForbiddenError extends Error {}
+export class DriveForbiddenError extends Error {
+  override name = "DriveForbiddenError";
+}
 /** その他のサーバー / ネットワーク障害。 */
-export class DriveServerError extends Error {}
+export class DriveServerError extends Error {
+  override name = "DriveServerError";
+}
 
 /** files.list クエリ内のシングルクォートをエスケープする。 */
 function escapeQueryValue(value: string): string {

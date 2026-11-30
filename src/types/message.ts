@@ -40,6 +40,7 @@ export interface StartPreviewResponse {
 /** 認証状態の応答 */
 export interface AuthStateResponse {
   signedIn: boolean;
+  error?: string;
 }
 
 export type ResponseMessage = StartPreviewResponse | AuthStateResponse;

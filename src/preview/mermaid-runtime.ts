@@ -1,6 +1,6 @@
 // プレビュータブ内で動く Mermaid 描画ランタイム（docs/MERMAID.md）
 // Markdown→HTML 変換（lib/markdown.ts）が出力した <pre class="mermaid"> を図に置換する。
-// 拡張オリジン（chrome-extension://）の同梱スクリプトとして assets/ から読み込まれる。
+// 拡張オリジン（chrome-extension://）の同梱スクリプトとして assets/mermaid/ から読み込まれる。
 // SW には DOM が無いためサーバー側描画はできず、描画はここ（ブラウザ側）で行う。
 
 import mermaid from "mermaid";
@@ -20,7 +20,9 @@ async function renderAll(): Promise<void> {
     await mermaid.run({ nodes: Array.from(nodes) });
   } catch (err) {
     // 予期せぬ失敗時もプレースホルダ（図ソースの pre）はテキストとして残る。
-    console.error("[mermaid] render failed:", err);
+    // 例外そのもの・message には図のソース（Drive のファイルの中身）が入りうるため、
+    // クラス名だけを出す（docs/MERMAID.md 6 節）。
+    console.error("[mermaid] render failed", { errorName: err instanceof Error ? err.name : "non_error" });
   }
 }
 

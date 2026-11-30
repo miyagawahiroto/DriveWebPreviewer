@@ -18,7 +18,7 @@ const INDEX_HTML = `<!doctype html>
       <ul>
         <li><code>style.css</code>（相対パス）が当たっています</li>
         <li><code>assets/logo.svg</code>（サブフォルダ）が解決されています</li>
-        <li><code>app.js</code> が <code>text/javascript</code> で実行されています</li>
+        <li><code>app.js</code> をインライン化し、サンドボックスで実行します</li>
       </ul>
       <p id="js-status">JS 未実行</p>
     </main>
@@ -54,7 +54,7 @@ ul { text-align: left; display: inline-block; }
 const APP_JS = `document.addEventListener("DOMContentLoaded", () => {
   const el = document.getElementById("js-status");
   if (el) {
-    el.textContent = "JS 実行 OK（app.js が text/javascript で配信されました）";
+    el.textContent = "JS 実行 OK（app.js をインライン化し、サンドボックスで実行しました）";
     el.style.color = "#137333";
   }
 });

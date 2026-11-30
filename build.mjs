@@ -1,6 +1,7 @@
 // DriveWebPreviewer ビルドスクリプト（esbuild）
 // - src/ 配下の各エントリ（service-worker / content-script / popup / options）を dist/ にバンドル
 // - manifest.json と静的アセット（HTML / icons）を dist/ にコピー
+// - バンドルに入った npm パッケージのライセンス表示を dist/THIRD_PARTY_NOTICES.txt に書く（watch では省く）
 // 使い方: node build.mjs [--watch]
 
 import { build, context } from "esbuild";
@@ -8,6 +9,7 @@ import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { collectBundledPackages, renderNotices } from "./scripts/third-party-notices.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const srcDir = resolve(root, "src");
@@ -83,12 +85,17 @@ const staticAssets = [
   "preview/loading.html",
 ];
 
+// target は manifest の minimum_chrome_version と合わせる（docs/MERMAID.md 7.5 節）。
+const CHROME_TARGET = "chrome117";
+
 const buildOptions = {
   entryPoints,
   outdir: outDir,
+  // metafile のパスの基準（第三者ライセンス表示の集計に使う）
+  absWorkingDir: root,
   bundle: true,
   format: "esm",
-  target: "chrome114",
+  target: CHROME_TARGET,
   platform: "browser",
   sourcemap: watch ? "inline" : false,
   minify: !watch,
@@ -101,15 +108,17 @@ const buildOptions = {
 };
 
 // Mermaid 描画ランタイム（プレビュータブ内で動く）。docs/MERMAID.md。
-// preview/ は SW の fetch インターセプト対象のため避け、assets/ に出力する。
+// preview/ は SW の fetch インターセプト対象のため避け、assets/mermaid/ に出力する。
 // Mermaid は図種別を動的 import で遅延ロードするため splitting を有効化し、
-// チャンクも assets/ 配下（同一オリジン）に置く。
+// チャンクも assets/mermaid/ 配下（同一オリジン）に置く。Mermaid を含む Markdown の CSP は
+// このフォルダーだけを許可するため、Mermaid 以外のスクリプトをここに出力しないこと。
 const mermaidBuildOptions = {
   entryPoints: { "mermaid-runtime": resolve(srcDir, "preview/mermaid-runtime.ts") },
-  outdir: resolve(outDir, "assets"),
+  outdir: resolve(outDir, "assets/mermaid"),
+  absWorkingDir: root,
   bundle: true,
   format: "esm",
-  target: "chrome114",
+  target: CHROME_TARGET,
   platform: "browser",
   splitting: true,
   sourcemap: watch ? "inline" : false,
@@ -170,14 +179,28 @@ async function run() {
     await ctx.watch();
     await mermaidCtx.watch();
     await copyStatic();
+    // 第三者ライセンス表示は配布用のビルド（npm run build / package）でだけ作る（docs/DISTRIBUTION.md 5.2 節）
+    console.log("[build] watch モードでは THIRD_PARTY_NOTICES.txt を作りません");
     console.log("[build] watching for changes...");
     // 静的アセットの変更はここでは監視しない（必要に応じて拡張）
   } else {
-    await build(buildOptions);
-    await build(mermaidBuildOptions);
+    const main = await build({ ...buildOptions, metafile: true });
+    const mermaidResult = await build({ ...mermaidBuildOptions, metafile: true });
     await copyStatic();
+    await writeThirdPartyNotices([main.metafile, mermaidResult.metafile]);
     console.log("[build] done →", outDir);
   }
+}
+
+/**
+ * バンドルに入った npm パッケージのライセンス表示を dist/THIRD_PARTY_NOTICES.txt に書く
+ * （docs/DISTRIBUTION.md 5 節）。license の表記が無いパッケージがあれば例外でビルドを止める。
+ * watch モードでは作らない（開発用のビルドは配布しないため）。
+ */
+async function writeThirdPartyNotices(metafiles) {
+  const packages = collectBundledPackages(metafiles, root);
+  await writeFile(resolve(outDir, "THIRD_PARTY_NOTICES.txt"), renderNotices(packages));
+  console.log(`[build] THIRD_PARTY_NOTICES.txt: ${packages.length} packages`);
 }
 
 run().catch((err) => {

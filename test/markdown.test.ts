@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isMarkdown, renderMarkdown } from "../src/lib/markdown.js";
 
-const RUNTIME_URL = "chrome-extension://abc/assets/mermaid-runtime.js";
+const RUNTIME_URL = "chrome-extension://abc/assets/mermaid/mermaid-runtime.js";
 
 describe("isMarkdown", () => {
   it(".md / .markdown を Markdown と判定する（大文字・クエリ・ハッシュ込み）", () => {
@@ -59,7 +59,7 @@ describe("renderMarkdown - mermaid 変換", () => {
   });
 });
 
-describe("renderMarkdown - スクリプト注入判定（変換後 HTML で一元判定）", () => {
+describe("renderMarkdown - スクリプト注入判定", () => {
   it("mermaid ブロックがあり runtime URL 指定時はスクリプトを注入する", async () => {
     const md = "```mermaid\nflowchart TD\n  A-->B\n```";
     const html = await renderMarkdown(md, "d.md", { mermaidRuntimeUrl: RUNTIME_URL });
@@ -83,6 +83,11 @@ describe("renderMarkdown - スクリプト注入判定（変換後 HTML で一�
     const md = "これは `mermaid` という単語の説明です。";
     const html = await renderMarkdown(md, "d.md", { mermaidRuntimeUrl: RUNTIME_URL });
     expect(html).not.toContain('class="mermaid"');
+    expect(html).not.toContain("<script");
+  });
+
+  it("生 HTML に class=\"mermaid\" があるだけなら注入しない", async () => {
+    const html = await renderMarkdown('<pre class="mermaid">本文</pre>', "d.md", { mermaidRuntimeUrl: RUNTIME_URL });
     expect(html).not.toContain("<script");
   });
 });

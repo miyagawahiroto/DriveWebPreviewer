@@ -23,6 +23,7 @@
 - [x] **アイコン**（16/32/48/128）… `src/icons/`（manifest 登録済み）
 - [x] **プライバシーポリシー草案** … `PRIVACY.md`（公開前に内容確定 → Web 公開して URL を取得）
 - [x] **パッケージ化** … `npm run package` で `drive-web-previewer.zip` を生成（`zip` コマンド前提＝macOS/Linux。Windows では別途 zip 手段が必要）
+- [ ] **第三者ライセンスの表示** … `npm run package` の前のビルドで `dist/THIRD_PARTY_NOTICES.txt` ができ、zip に入っていることを確かめる。`elkjs`（`EPL-2.0 OR GPL-3.0-or-later`）のどちらを適用するかを人が決める（`DISTRIBUTION.md` 5 節）
 - [ ] **ストア掲載素材**: スクリーンショット（1280x800 等）、説明文、カテゴリ、言語
 - [ ] **アプリのホームページ URL**（GitHub リポジトリ等で可）
 - [ ] **連絡先メール**（同意画面・ストアで使用）
